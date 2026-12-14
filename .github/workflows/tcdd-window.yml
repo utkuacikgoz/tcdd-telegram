@@ -10,14 +10,15 @@ name: tcdd active window
 # wake — nothing else to realign. Requires a repo secret FLY_API_TOKEN with access
 # to the app (fly tokens create deploy -a tcdd-telegram).
 #
-# Reliability: START runs hourly and is idempotent, so a skipped/late GitHub cron
-# tick self-heals next hour. STOP fires twice (21:00 + 22:00 UTC) so a missed stop
-# costs ~1h, not the whole night.
+# Reliability: GitHub delays scheduled runs by hours and drops most of them, so
+# the action must NOT depend on which cron fired — a 21:00 STOP tick delivered at
+# 09:00 would kill the bot for the day. Every run instead reads the UTC clock when
+# it actually executes and converges the machine to the state for that hour. Both
+# start and stop are idempotent, so any tick that does arrive is safe.
 
 on:
   schedule:
-    - cron: '0 3-20 * * *'    # hourly 03:00–20:00 UTC -> ensure STARTED
-    - cron: '0 21,22 * * *'   # 21:00 & 22:00 UTC -> STOP (backstopped)
+    - cron: '7 * * * *'       # hourly; desired state is derived from the clock at run time
   workflow_dispatch:
     inputs:
       action:
@@ -45,12 +46,26 @@ jobs:
         id: mid
         run: echo "id=$(flyctl machines list -a "$FLY_APP" --json | jq -r '.[0].id')" >> "$GITHUB_OUTPUT"
 
+      - name: Decide desired state
+        id: want
+        env:
+          MANUAL: ${{ github.event.inputs.action }}
+        run: |
+          if [ -n "$MANUAL" ]; then
+            want="$MANUAL"
+          else
+            hour=$((10#$(date -u +%H)))
+            if [ "$hour" -ge 3 ] && [ "$hour" -lt 21 ]; then want=start; else want=stop; fi
+          fi
+          echo "UTC $(date -u +%H:%M) -> $want"
+          echo "action=$want" >> "$GITHUB_OUTPUT"
+
       - name: Start (ensure up during the active window)
-        if: github.event.schedule == '0 3-20 * * *' || github.event.inputs.action == 'start'
+        if: steps.want.outputs.action == 'start'
         run: flyctl machine start "${{ steps.mid.outputs.id }}" -a "$FLY_APP"
 
       - name: Stop (scale to zero overnight)
-        if: github.event.schedule == '0 21,22 * * *' || github.event.inputs.action == 'stop'
+        if: steps.want.outputs.action == 'stop'
         run: flyctl machine stop "${{ steps.mid.outputs.id }}" -a "$FLY_APP"
 
       # This workflow decides whether the bot is running at all, and it runs
