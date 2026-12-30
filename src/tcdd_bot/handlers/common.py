@@ -25,8 +25,29 @@ def station_picker_kb(stations: list[Station], prefix: str) -> InlineKeyboardMar
     return InlineKeyboardMarkup(rows)
 
 
+# The date picker offers today .. today + DATE_PICKER_DAYS. Callback data is
+# client-controlled (a scripted Telegram account can send any string for any
+# button), so handlers must re-validate every value against these bounds rather
+# than trusting that it came from a button we rendered.
+DATE_PICKER_DAYS = 14
+MAX_SELECTED_DATES = DATE_PICKER_DAYS + 1
+
+
+def parse_pick_date(raw: str, today: date | None = None) -> date | None:
+    """ISO date from a date-picker callback, or None unless it is a real date
+    inside the window the picker offers."""
+    try:
+        d = date.fromisoformat(raw)
+    except ValueError:
+        return None
+    today = today or date.today()
+    if not today <= d <= today + timedelta(days=DATE_PICKER_DAYS):
+        return None
+    return d
+
+
 def date_picker_kb(
-    prefix: str, selected: set[str] | None = None, days: int = 14
+    prefix: str, selected: set[str] | None = None, days: int = DATE_PICKER_DAYS
 ) -> InlineKeyboardMarkup:
     """Multi-select day picker. `selected` is the set of already-chosen ISO
     dates (shown with a ✅). A trailing 'Onayla' button confirms the choice."""
@@ -52,6 +73,15 @@ def date_picker_kb(
 
 
 MAX_PASSENGERS = 4
+
+
+def parse_pax(raw: str) -> int | None:
+    """Passenger count from a pax-picker callback, or None if out of range."""
+    try:
+        n = int(raw)
+    except ValueError:
+        return None
+    return n if 1 <= n <= MAX_PASSENGERS else None
 
 
 def passenger_picker_kb(prefix: str) -> InlineKeyboardMarkup:

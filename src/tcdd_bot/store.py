@@ -172,13 +172,19 @@ class Store:
         except (KeyError, ValueError):
             return None
 
-    async def delete_alarm(self, aid: str) -> None:
+    async def delete_alarm(self, aid: str, chat_id: int | None = None) -> bool:
+        """Delete an alarm. When `chat_id` is given, only if that chat owns it —
+        user-facing callers must pass it, since the alarm ID arrives in
+        client-controlled callback data. Returns True if something was deleted."""
         a = await self.get_alarm(aid)
         if not a:
-            return
+            return False
+        if chat_id is not None and a.chat_id != chat_id:
+            return False
         await self.r.delete(f"alarm:{aid}", f"alarm:{aid}:notified")
         await self.r.srem(f"user:{a.chat_id}:alarms", aid)
         await self.r.srem("alarms:active", aid)
+        return True
 
     async def clear_user_alarms(self, chat_id: int) -> int:
         ids = list(await self.r.smembers(f"user:{chat_id}:alarms"))
