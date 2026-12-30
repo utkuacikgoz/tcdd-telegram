@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import date
 
 from telegram import Update
 from telegram.ext import (
@@ -19,8 +18,11 @@ from telegram.ext import (
 from .. import format as fmt
 from ..tcdd import TcddBackend
 from .common import (
+    MAX_SELECTED_DATES,
     STATIC_ROUTES,
     date_picker_kb,
+    parse_pax,
+    parse_pick_date,
     passenger_picker_kb,
     route_picker_kb,
     station_picker_kb,
@@ -62,9 +64,12 @@ def build_trip_conversation(
 
     async def picked_route(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         q = update.callback_query
+        raw = q.data.split(":")[-1]
+        if not raw.isdecimal() or int(raw) >= len(STATIC_ROUTES):
+            await q.answer("Geçersiz rota.")
+            return ASK_FROM
         await q.answer()
-        idx = int(q.data.split(":")[-1])
-        from_id, from_name, to_id, to_name, _ = STATIC_ROUTES[idx]
+        from_id, from_name, to_id, to_name, _ = STATIC_ROUTES[int(raw)]
         ctx.user_data["from_id"] = from_id
         ctx.user_data["from_name"] = from_name
         ctx.user_data["to_id"] = to_id
@@ -88,10 +93,14 @@ def build_trip_conversation(
 
     async def picked_from(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         q = update.callback_query
-        await q.answer()
-        sid = int(q.data.split(":")[-1])
+        raw = q.data.split(":")[-1]
         catalog = ctx.application.bot_data["stations"]
-        station = catalog.get(sid)
+        station = catalog.get(int(raw)) if raw.isdecimal() else None
+        if station is None:
+            await q.answer("Geçersiz istasyon.")
+            return ASK_FROM
+        await q.answer()
+        sid = station.id
         ctx.user_data["from_id"] = sid
         ctx.user_data["from_name"] = station.name
         await q.edit_message_text(f"Nereden: *{station.name}*", parse_mode="Markdown")
@@ -111,10 +120,14 @@ def build_trip_conversation(
 
     async def picked_to(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         q = update.callback_query
-        await q.answer()
-        sid = int(q.data.split(":")[-1])
+        raw = q.data.split(":")[-1]
         catalog = ctx.application.bot_data["stations"]
-        station = catalog.get(sid)
+        station = catalog.get(int(raw)) if raw.isdecimal() else None
+        if station is None:
+            await q.answer("Geçersiz istasyon.")
+            return ASK_TO
+        await q.answer()
+        sid = station.id
         ctx.user_data["to_id"] = sid
         ctx.user_data["to_name"] = station.name
         await q.edit_message_text(f"Nereye: *{station.name}*", parse_mode="Markdown")
@@ -124,9 +137,19 @@ def build_trip_conversation(
     async def picked_date(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         # Toggle a day in/out of the selection and re-render the keyboard.
         q = update.callback_query
-        iso = q.data.split(":")[-1]
+        d = parse_pick_date(q.data.split(":")[-1])
+        if d is None:
+            await q.answer("Geçersiz tarih.")
+            return ASK_DATE
+        iso = d.isoformat()  # canonical form, so a toggle always matches
         selected: set[str] = ctx.user_data.setdefault("dates", set())
-        selected.discard(iso) if iso in selected else selected.add(iso)
+        if iso in selected:
+            selected.discard(iso)
+        elif len(selected) >= MAX_SELECTED_DATES:
+            await q.answer(f"En fazla {MAX_SELECTED_DATES} gün seçebilirsin.")
+            return ASK_DATE
+        else:
+            selected.add(iso)
         await q.answer()
         await q.edit_message_reply_markup(
             reply_markup=date_picker_kb(f"{prefix}_d", selected)
@@ -135,11 +158,15 @@ def build_trip_conversation(
 
     async def dates_done(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         q = update.callback_query
+        # Re-check at confirm time: a day picked before midnight may have aged
+        # out of the window since.
         selected: set[str] = ctx.user_data.get("dates") or set()
-        if not selected:
+        valid = {d for d in map(parse_pick_date, selected) if d is not None}
+        if not valid:
+            selected.clear()
             await q.answer("En az bir gün seç.", show_alert=True)
             return ASK_DATE
-        dates = sorted(date.fromisoformat(s) for s in selected)
+        dates = sorted(valid)[:MAX_SELECTED_DATES]
         ctx.user_data["dates"] = dates  # set[str] -> sorted list[date]
         await q.answer()
         label = ", ".join(d.strftime("%d.%m.%Y") for d in dates)
@@ -198,6 +225,10 @@ def build_trip_conversation(
     async def picked_train(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         q = update.callback_query
         train_no = q.data.split(":")[-1]
+        offered = {no for no, _ in ctx.user_data.get("train_options") or []}
+        if train_no not in offered:
+            await q.answer("Geçersiz tren.")
+            return ASK_TRAIN
         selected: set[str] = ctx.user_data.setdefault("target_trains", set())
         selected.discard(train_no) if train_no in selected else selected.add(train_no)
         await q.answer()
@@ -223,8 +254,11 @@ def build_trip_conversation(
 
     async def picked_pax(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         q = update.callback_query
+        n = parse_pax(q.data.split(":")[-1])
+        if n is None:
+            await q.answer("Geçersiz yolcu sayısı.")
+            return ASK_PAX
         await q.answer()
-        n = int(q.data.split(":")[-1])
         ctx.user_data["pax"] = n
         await q.edit_message_text(
             f"Yolcu: *{n}*", parse_mode="Markdown"

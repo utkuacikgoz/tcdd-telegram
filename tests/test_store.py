@@ -112,3 +112,18 @@ async def test_clear_user_alarms(store):
     assert n == 2
     assert await store.list_user_alarms(42) == []
     assert await store.active_alarm_ids() == []
+
+
+async def test_delete_alarm_refuses_other_chat(store):
+    # Alarm IDs arrive in forgeable callback data: another chat must not be
+    # able to delete an alarm it doesn't own.
+    aid = await _mk(store, chat_id=42)
+    assert await store.delete_alarm(aid, chat_id=99) is False
+    assert await store.get_alarm(aid) is not None
+    assert aid in await store.active_alarm_ids()
+    assert await store.delete_alarm(aid, chat_id=42) is True
+    assert await store.get_alarm(aid) is None
+
+
+async def test_delete_missing_alarm_returns_false(store):
+    assert await store.delete_alarm("nope", chat_id=42) is False

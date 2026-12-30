@@ -64,10 +64,12 @@ async def list_alarms(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def delete_alarm_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
-    await q.answer("Silindi")
     aid = q.data.split(":")[-1]
     store = ctx.application.bot_data["store"]
-    await store.delete_alarm(aid)
+    # Ownership check: the alarm ID comes from callback data, which a client can
+    # forge, so never delete an alarm that belongs to another chat.
+    deleted = await store.delete_alarm(aid, chat_id=update.effective_chat.id)
+    await q.answer("Silindi" if deleted else "Alarm bulunamadı.")
     alarms = await store.list_user_alarms(update.effective_chat.id)
     text = fmt.render_alarm_list(alarms)
     rows = [
