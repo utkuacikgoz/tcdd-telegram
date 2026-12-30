@@ -27,6 +27,9 @@ on:
         options: [start, stop]
         default: start
 
+# No job here uses the GITHUB_TOKEN (no checkout, no API calls), so grant none.
+permissions: {}
+
 concurrency:
   group: tcdd-window
   cancel-in-progress: false
@@ -35,15 +38,17 @@ jobs:
   control:
     runs-on: ubuntu-latest
     env:
-      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
       FLY_APP: tcdd-telegram
-      TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
     steps:
-      - uses: superfly/flyctl-actions/setup-flyctl@master
+      # Pinned to a commit SHA, not a branch/tag: a moved ref can't swap in new
+      # code. FLY_API_TOKEN is deliberately NOT exposed to this step — it is
+      # scoped to only the steps that call flyctl below.
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
 
       - name: Resolve the single machine id
         id: mid
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: echo "id=$(flyctl machines list -a "$FLY_APP" --json | jq -r '.[0].id')" >> "$GITHUB_OUTPUT"
 
       - name: Decide desired state
@@ -62,10 +67,14 @@ jobs:
 
       - name: Start (ensure up during the active window)
         if: steps.want.outputs.action == 'start'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: flyctl machine start "${{ steps.mid.outputs.id }}" -a "$FLY_APP"
 
       - name: Stop (scale to zero overnight)
         if: steps.want.outputs.action == 'stop'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: flyctl machine stop "${{ steps.mid.outputs.id }}" -a "$FLY_APP"
 
       # This workflow decides whether the bot is running at all, and it runs
@@ -73,6 +82,9 @@ jobs:
       # someone happens to look — an Actions email is not a signal anyone acts on.
       - name: Alert on failure
         if: failure()
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; then
             echo "::warning::Run failed and TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not set — no alert could be sent."
